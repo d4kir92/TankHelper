@@ -194,9 +194,10 @@ function TankHelper:InitSettings()
 		["name"] = "TankHelper",
 		["icon"] = TankHelper:GetAddonIcon(),
 		["dbtab"] = THTAB,
-		["vTT"] = {{format("|T%s:16:16:0:0|t TankHelper", TankHelper:GetAddonIcon()),"v" .. TankHelper:GetVersion()}, {TankHelper:Trans("LID_LEFTCLICK"), TankHelper:Trans("LID_OPENSETTINGS")}, {TankHelper:Trans("LID_RIGHTCLICK"), TankHelper:Trans("LID_HIDEMINIMAPBUTTON")}},
+		["vTT"] = {{format("|T%s:16:16:0:0|t TankHelper", TankHelper:GetAddonIcon()),"v" .. TankHelper:GetVersion()}, {TankHelper:Trans("LID_LEFTCLICK"), TankHelper:Trans("LID_OPENSETTINGS")}, {TankHelper:Trans("LID_RIGHTCLICK"), TankHelper:Trans("LID_OPENSETTINGS")}, {TankHelper:Trans("LID_SHIFTRIGHTCLICK"), TankHelper:Trans("LID_HIDEMINIMAPBUTTON")}},
 		["funcL"] = function() TankHelper:ToggleSettings() end,
-		["funcR"] = function()
+		["funcR"] = function() TankHelper:ToggleSettings() end,
+		["funcSR"] = function()
 			THTAB["MMBTN"] = not THTAB["MMBTN"]
 			if THTAB["MMBTN"] then
 				TankHelper:ShowMMBtn("TankHelper")
