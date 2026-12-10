@@ -157,12 +157,105 @@ function TankHelper:NeedsRoleMark(unit, icon)
 	return autoIcon ~= -1 and marker == autoIcon
 end
 
+local wasInPartyInstance = false
+local ROLE_MARKER_PAD = 8
+local ROLE_MARKER_GAP = 4
+local ROLE_MARKER_BORDER = 1
+local function SetRoleMarkBorderColor(container, r, g, b, a)
+	if not container or not container.borders then return end
+	for _, edge in ipairs(container.borders) do
+		edge:SetColorTexture(r, g, b, a)
+	end
+end
+
+local function UpdateRoleMarkLayout()
+	if not THMarkTankAndHealer then return end
+	local mainWidth = math.max(220, THMarkTankAndHealer:GetTextWidth() + 40)
+	local btnHeight = THMarkTankAndHealer:GetHeight()
+	if not btnHeight or btnHeight <= 0 then btnHeight = 32 end
+	local skipWidth = math.max(28, btnHeight)
+	THMarkTankAndHealer:SetWidth(mainWidth)
+	if THMarkTankAndHealer.skipButton then THMarkTankAndHealer.skipButton:SetWidth(skipWidth) end
+	if THMarkTankAndHealer.container then THMarkTankAndHealer.container:SetSize(mainWidth + ROLE_MARKER_GAP + skipWidth + 2 * ROLE_MARKER_PAD, btnHeight + 2 * ROLE_MARKER_PAD) end
+end
+
+local function GetCurrentPartyInstanceID()
+	local inInstance, instanceType = IsInInstance()
+	if not inInstance or instanceType ~= "party" then return nil end
+	if GetInstanceInfo then
+		local instanceID = select(8, GetInstanceInfo())
+		if instanceID and not TankHelper:IsSecret(instanceID) then return instanceID end
+	end
+
+	return true
+end
+
+local function GetRoleMarkSkip(create)
+	THTABPC = THTABPC or {}
+	if not THTABPC.markRoleSkip and create then THTABPC.markRoleSkip = {} end
+	return THTABPC.markRoleSkip
+end
+
+function TankHelper:ResetRoleMarkSkip()
+	if THTABPC then THTABPC.markRoleSkip = nil end
+end
+
+function TankHelper:SyncRoleMarkSkip(isEnteringWorld, isInitialLogin, isReloadingUi)
+	local instanceID = GetCurrentPartyInstanceID()
+	local deadOrGhost = UnitIsDeadOrGhost("PLAYER")
+	if not instanceID then
+		if not deadOrGhost then TankHelper:ResetRoleMarkSkip() end
+		wasInPartyInstance = false
+		return
+	end
+
+	local skip = GetRoleMarkSkip(false)
+	if skip then
+		if skip.instanceID ~= instanceID then
+			TankHelper:ResetRoleMarkSkip()
+		elseif isEnteringWorld and wasInPartyInstance and not isInitialLogin and not isReloadingUi and not deadOrGhost then
+			TankHelper:ResetRoleMarkSkip()
+		end
+	end
+
+	wasInPartyInstance = true
+end
+
+function TankHelper:SkipRoleMarkForDungeon(skipTank, skipHealer)
+	local instanceID = GetCurrentPartyInstanceID()
+	if not instanceID then return end
+	local skip = GetRoleMarkSkip(true)
+	skip.instanceID = instanceID
+	if skipTank then skip.tank = true end
+	if skipHealer then skip.healer = true end
+	TankHelper:UpdateTankHealerMarkerButton()
+end
+
+function TankHelper:UpdateRoleMarkSkipTooltip(button)
+	if not GameTooltip or not button or not THMarkTankAndHealer then return end
+	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+	if THMarkTankAndHealer.markTank and THMarkTankAndHealer.markHealer then
+		GameTooltip:SetText(TankHelper:Trans("LID_dontmarktankandhealer", TankHelper:GetLang()))
+	elseif THMarkTankAndHealer.markTank then
+		GameTooltip:SetText(TankHelper:Trans("LID_dontmarktank", TankHelper:GetLang()))
+	else
+		GameTooltip:SetText(TankHelper:Trans("LID_dontmarkhealer", TankHelper:GetLang()))
+	end
+
+	GameTooltip:AddLine(TankHelper:Trans("LID_forthisrun", TankHelper:GetLang()), 0.8, 0.8, 0.8)
+	GameTooltip:Show()
+end
+
 function TankHelper:UpdateTankHealerMarkerButton()
+	TankHelper:SyncRoleMarkSkip(false, false, false)
 	if THMarkTankAndHealer == nil or InCombatLockdown() then return end
 	local tankIcon = TankHelper:GetConfig("marktankicon", 6)
 	local healerIcon = TankHelper:GetConfig("markhealericon", 5)
 	local inInstance, instanceType = IsInInstance()
 	if UnitGroupRolesAssigned == nil or not TankHelper:GetConfig("marktankhealer", true) or not inInstance or instanceType ~= "party" or IsInRaid() or UnitIsDeadOrGhost("PLAYER") then
+		THMarkTankAndHealer.markTank = false
+		THMarkTankAndHealer.markHealer = false
+		if THMarkTankAndHealer.container then THMarkTankAndHealer.container:Hide() end
 		THMarkTankAndHealer:Hide()
 		return
 	end
@@ -170,10 +263,16 @@ function TankHelper:UpdateTankHealerMarkerButton()
 	local tankUnit = GetPartyUnitForRole("TANK")
 	local healerUnit = GetPartyUnitForRole("HEALER")
 	if tankUnit and healerIcon == tankIcon then healerUnit = nil end
+	local skip = GetRoleMarkSkip(false)
+	if skip then
+		if skip.tank then tankUnit = nil end
+		if skip.healer then healerUnit = nil end
+	end
+
 	if tankUnit and not IsUnitNearby(tankUnit) then tankUnit = nil end
 	if healerUnit and not IsUnitNearby(healerUnit) then healerUnit = nil end
-	local markTank = tankUnit and TankHelper:NeedsRoleMark(tankUnit, tankIcon)
-	local markHealer = healerUnit and TankHelper:NeedsRoleMark(healerUnit, healerIcon)
+	local markTank = tankUnit ~= nil and TankHelper:NeedsRoleMark(tankUnit, tankIcon)
+	local markHealer = healerUnit ~= nil and TankHelper:NeedsRoleMark(healerUnit, healerIcon)
 	local macro = ""
 	if markTank then macro = "/tm [@" .. tankUnit .. "] !" .. tankIcon end
 	if markHealer then
@@ -182,8 +281,13 @@ function TankHelper:UpdateTankHealerMarkerButton()
 	end
 
 	if macro == "" then
+		THMarkTankAndHealer.markTank = false
+		THMarkTankAndHealer.markHealer = false
+		if THMarkTankAndHealer.container then THMarkTankAndHealer.container:Hide() end
 		THMarkTankAndHealer:Hide()
 	else
+		THMarkTankAndHealer.markTank = markTank
+		THMarkTankAndHealer.markHealer = markHealer
 		if markTank and markHealer then
 			THMarkTankAndHealer:SetText(TankHelper:Trans("LID_marktankandhealer", TankHelper:GetLang(), TankHelper:GetRaidIconText(tankIcon), TankHelper:GetRaidIconText(healerIcon)))
 		elseif markTank then
@@ -191,9 +295,12 @@ function TankHelper:UpdateTankHealerMarkerButton()
 		else
 			THMarkTankAndHealer:SetText(TankHelper:Trans("LID_markhealer", TankHelper:GetLang(), TankHelper:GetRaidIconText(healerIcon)))
 		end
-		THMarkTankAndHealer:SetWidth(math.max(220, THMarkTankAndHealer:GetTextWidth() + 40))
+
+		UpdateRoleMarkLayout()
+		if THMarkTankAndHealer.skipButton and GameTooltip and GameTooltip:IsOwned(THMarkTankAndHealer.skipButton) then TankHelper:UpdateRoleMarkSkipTooltip(THMarkTankAndHealer.skipButton) end
 		THMarkTankAndHealer:SetAttribute("macrotext", macro)
 		THMarkTankAndHealer:Show()
+		if THMarkTankAndHealer.container then THMarkTankAndHealer.container:Show() end
 	end
 end
 
@@ -425,40 +532,105 @@ function TankHelper:InitFrames()
 	markerHolder:SetAllPoints(UIParent)
 	markerHolder:SetFrameStrata("DIALOG")
 	RegisterStateDriver(markerHolder, "visibility", "[combat] hide; show")
-	local menuButtonTemplate = TankHelper:CheckTemplates("MainMenuFrameButtonTemplate") and "MainMenuFrameButtonTemplate" or "GameMenuButtonTemplate"
-	THMarkTankAndHealer = CreateFrame("Button", "THMarkTankAndHealer", markerHolder, "SecureActionButtonTemplate," .. menuButtonTemplate)
-	THMarkTankAndHealer:SetWidth(220)
+	local markerFrame = CreateFrame("Frame", nil, markerHolder)
+	markerFrame:SetFrameStrata("DIALOG")
 	if THTAB["THMarkTankAndHealer" .. "point"] then
-		THMarkTankAndHealer:SetPoint(THTAB["THMarkTankAndHealer" .. "point"], UIParent, THTAB["THMarkTankAndHealer" .. "relativePoint"], THTAB["THMarkTankAndHealer" .. "ofsx"], THTAB["THMarkTankAndHealer" .. "ofsy"])
+		markerFrame:SetPoint(THTAB["THMarkTankAndHealer" .. "point"], UIParent, THTAB["THMarkTankAndHealer" .. "relativePoint"], THTAB["THMarkTankAndHealer" .. "ofsx"], THTAB["THMarkTankAndHealer" .. "ofsy"])
 	else
-		THMarkTankAndHealer:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+		markerFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
 	end
 
-	THMarkTankAndHealer:SetFrameStrata("DIALOG")
-	TankHelper:SetClampedToScreen(THMarkTankAndHealer, true)
-	THMarkTankAndHealer:SetMovable(true)
-	THMarkTankAndHealer:RegisterForDrag("RightButton")
-	THMarkTankAndHealer:SetScript("OnDragStart", function(sel)
+	TankHelper:SetClampedToScreen(markerFrame, true)
+	markerFrame:SetMovable(true)
+	markerFrame:EnableMouse(true)
+	markerFrame:RegisterForDrag("LeftButton", "RightButton")
+	local markerBg = markerFrame:CreateTexture(nil, "BACKGROUND")
+	markerBg:SetAllPoints(markerFrame)
+	markerBg:SetColorTexture(0.06, 0.06, 0.08, 0.72)
+	local borderTop = markerFrame:CreateTexture(nil, "BORDER")
+	borderTop:SetPoint("TOPLEFT", markerFrame, "TOPLEFT", 0, 0)
+	borderTop:SetPoint("TOPRIGHT", markerFrame, "TOPRIGHT", 0, 0)
+	borderTop:SetHeight(ROLE_MARKER_BORDER)
+	local borderBottom = markerFrame:CreateTexture(nil, "BORDER")
+	borderBottom:SetPoint("BOTTOMLEFT", markerFrame, "BOTTOMLEFT", 0, 0)
+	borderBottom:SetPoint("BOTTOMRIGHT", markerFrame, "BOTTOMRIGHT", 0, 0)
+	borderBottom:SetHeight(ROLE_MARKER_BORDER)
+	local borderLeft = markerFrame:CreateTexture(nil, "BORDER")
+	borderLeft:SetPoint("TOPLEFT", markerFrame, "TOPLEFT", 0, -ROLE_MARKER_BORDER)
+	borderLeft:SetPoint("BOTTOMLEFT", markerFrame, "BOTTOMLEFT", 0, ROLE_MARKER_BORDER)
+	borderLeft:SetWidth(ROLE_MARKER_BORDER)
+	local borderRight = markerFrame:CreateTexture(nil, "BORDER")
+	borderRight:SetPoint("TOPRIGHT", markerFrame, "TOPRIGHT", 0, -ROLE_MARKER_BORDER)
+	borderRight:SetPoint("BOTTOMRIGHT", markerFrame, "BOTTOMRIGHT", 0, ROLE_MARKER_BORDER)
+	borderRight:SetWidth(ROLE_MARKER_BORDER)
+	markerFrame.borders = {borderTop, borderBottom, borderLeft, borderRight}
+	SetRoleMarkBorderColor(markerFrame, 0.45, 0.38, 0.25, 0.85)
+	markerFrame:SetScript("OnEnter", function(sel) SetRoleMarkBorderColor(sel, 0.78, 0.67, 0.42, 0.95) end)
+	markerFrame:SetScript("OnLeave", function(sel) SetRoleMarkBorderColor(sel, 0.45, 0.38, 0.25, 0.85) end)
+	local function StartRoleMarkDrag()
 		if InCombatLockdown() then return end
-		sel:StartMoving()
-	end)
+		markerFrame:StartMoving()
+	end
 
-	THMarkTankAndHealer:SetScript("OnDragStop", function(sel)
+	local function StopRoleMarkDrag()
 		if InCombatLockdown() then return end
-		sel:StopMovingOrSizing()
-		local point, _, relativePoint, ofsx, ofsy = sel:GetPoint()
+		markerFrame:StopMovingOrSizing()
+		local point, _, relativePoint, ofsx, ofsy = markerFrame:GetPoint()
 		THTAB["THMarkTankAndHealer" .. "point"] = point
 		THTAB["THMarkTankAndHealer" .. "relativePoint"] = relativePoint
 		THTAB["THMarkTankAndHealer" .. "ofsx"] = ofsx
 		THTAB["THMarkTankAndHealer" .. "ofsy"] = ofsy
-		sel:ClearAllPoints()
-		sel:SetPoint(point, UIParent, relativePoint, ofsx, ofsy)
-	end)
+		markerFrame:ClearAllPoints()
+		markerFrame:SetPoint(point, UIParent, relativePoint, ofsx, ofsy)
+	end
 
+	markerFrame:SetScript("OnDragStart", StartRoleMarkDrag)
+	markerFrame:SetScript("OnDragStop", StopRoleMarkDrag)
+	local menuButtonTemplate = TankHelper:CheckTemplates("MainMenuFrameButtonTemplate") and "MainMenuFrameButtonTemplate" or "GameMenuButtonTemplate"
+	THMarkTankAndHealer = CreateFrame("Button", "THMarkTankAndHealer", markerFrame, "SecureActionButtonTemplate," .. menuButtonTemplate)
+	THMarkTankAndHealer:SetPoint("LEFT", markerFrame, "LEFT", ROLE_MARKER_PAD, 0)
+	THMarkTankAndHealer:SetFrameStrata("DIALOG")
+	THMarkTankAndHealer:RegisterForDrag("RightButton")
+	THMarkTankAndHealer:SetScript("OnDragStart", StartRoleMarkDrag)
+	THMarkTankAndHealer:SetScript("OnDragStop", StopRoleMarkDrag)
 	C_Timer.NewTicker(1, function() TankHelper:UpdateTankHealerMarkerButton() end)
 	THMarkTankAndHealer:RegisterForClicks("LeftButtonDown")
 	THMarkTankAndHealer:SetAttribute("type", "macro")
 	THMarkTankAndHealer:SetAttribute("pressAndHoldAction", "1")
+	local skipButton = CreateFrame("Button", nil, markerFrame, menuButtonTemplate)
+	skipButton:SetPoint("TOPLEFT", THMarkTankAndHealer, "TOPRIGHT", ROLE_MARKER_GAP, 0)
+	skipButton:SetPoint("BOTTOMLEFT", THMarkTankAndHealer, "BOTTOMRIGHT", ROLE_MARKER_GAP, 0)
+	skipButton:SetText("X")
+	skipButton:RegisterForDrag("RightButton")
+	skipButton:SetScript("OnDragStart", StartRoleMarkDrag)
+	skipButton:SetScript("OnDragStop", StopRoleMarkDrag)
+	skipButton:SetScript("OnEnter", function(sel) TankHelper:UpdateRoleMarkSkipTooltip(sel) end)
+	skipButton:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+	skipButton:SetScript("OnClick", function(sel)
+		if InCombatLockdown() then return end
+		if GameTooltip then GameTooltip:Hide() end
+		if THMarkTankAndHealer.markTank and THMarkTankAndHealer.markHealer then
+			if MenuUtil and MenuUtil.CreateContextMenu then
+				MenuUtil.CreateContextMenu(sel, function(_, root)
+					root:CreateTitle(TankHelper:Trans("LID_forthisrun", TankHelper:GetLang()))
+					root:CreateButton(TankHelper:Trans("LID_dontmarktank", TankHelper:GetLang()), function() TankHelper:SkipRoleMarkForDungeon(true, false) end)
+					root:CreateButton(TankHelper:Trans("LID_dontmarkhealer", TankHelper:GetLang()), function() TankHelper:SkipRoleMarkForDungeon(false, true) end)
+					root:CreateButton(TankHelper:Trans("LID_dontmarktankandhealer", TankHelper:GetLang()), function() TankHelper:SkipRoleMarkForDungeon(true, true) end)
+				end)
+			else
+				TankHelper:SkipRoleMarkForDungeon(true, true)
+			end
+		elseif THMarkTankAndHealer.markTank then
+			TankHelper:SkipRoleMarkForDungeon(true, false)
+		elseif THMarkTankAndHealer.markHealer then
+			TankHelper:SkipRoleMarkForDungeon(false, true)
+		end
+	end)
+
+	THMarkTankAndHealer.container = markerFrame
+	THMarkTankAndHealer.skipButton = skipButton
+	UpdateRoleMarkLayout()
+	markerFrame:Hide()
 	THMarkTankAndHealer:Hide()
 	THTabMarker = CreateFrame("Button", "THTabMarker", UIParent, "SecureActionButtonTemplate")
 	THTabMarker:RegisterForClicks("LeftButtonDown")
@@ -681,6 +853,7 @@ function TankHelper:InitFrames()
 	THCockpit:RegisterEvent("PLAYER_UNGHOST")
 	THCockpit:RegisterEvent("ADDON_LOADED")
 	THCockpit:RegisterEvent("UPDATE_BINDINGS")
+	if C_EventUtils and C_EventUtils.IsEventValid and C_EventUtils.IsEventValid("CHALLENGE_MODE_START") then THCockpit:RegisterEvent("CHALLENGE_MODE_START") end
 	THCockpit:HookScript("OnEvent", function(sel, e, ...)
 		if (e == "PLAYER_ENTERING_WORLD" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" or e == "PLAYER_REGEN_ENABLED") and TankHelper.DesignThink then TankHelper:DesignThink() end
 		if e == "PLAYER_ENTERING_WORLD" or e == "ADDON_LOADED" or e == "GROUP_ROSTER_UPDATE" or e == "PLAYER_REGEN_ENABLED" then TankHelper:UpdateRaidManager() end
@@ -695,7 +868,14 @@ function TankHelper:InitFrames()
 		end
 
 		if e == "UNIT_HEALTH" or e == "UNIT_POWER_UPDATE" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" then TankHelper:SetStatusText() end
-		if e == "PLAYER_ENTERING_WORLD" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" or e == "PLAYER_ROLES_ASSIGNED" or e == "ROLE_CHANGED_INFORM" or e == "RAID_TARGET_UPDATE" or e == "PLAYER_REGEN_ENABLED" or e == "PLAYER_DEAD" or e == "PLAYER_ALIVE" or e == "PLAYER_UNGHOST" then TankHelper:UpdateTankHealerMarkerButton() end
+		if e == "PLAYER_ENTERING_WORLD" then
+			local isInitialLogin, isReloadingUi = ...
+			TankHelper:SyncRoleMarkSkip(true, isInitialLogin, isReloadingUi)
+		elseif e == "CHALLENGE_MODE_START" then
+			TankHelper:ResetRoleMarkSkip()
+		end
+
+		if e == "PLAYER_ENTERING_WORLD" or e == "CHALLENGE_MODE_START" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" or e == "PLAYER_ROLES_ASSIGNED" or e == "ROLE_CHANGED_INFORM" or e == "RAID_TARGET_UPDATE" or e == "PLAYER_REGEN_ENABLED" or e == "PLAYER_DEAD" or e == "PLAYER_ALIVE" or e == "PLAYER_UNGHOST" then TankHelper:UpdateTankHealerMarkerButton() end
 	end)
 
 	THStatus:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
