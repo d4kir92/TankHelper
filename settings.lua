@@ -101,11 +101,12 @@ local function AddCategory(key)
 	})
 end
 
-local function AddCheckbox(key, default, func, added)
+local function AddCheckbox(key, default, func, added, tooltip)
 	local value = THTAB[key]
 	if value == nil then value = default end
 	return thset:AddCheckbox({
 		["label"] = "LID_" .. key,
+		["tooltip"] = tooltip,
 		["search"] = key,
 		["value"] = value,
 		["added"] = added,
@@ -299,6 +300,7 @@ function TankHelper:InitSettings()
 	end)
 
 	AddCheckbox("hideraidmanager", true, function() TankHelper:UpdateRaidManager() end, "2026-10-07")
+	AddCheckbox("showonlyastank", false, function() TankHelper:RefreshRoleVisibility() end, "2026-12-13", "LID_showonlyastankdesc")
 	AddCategory("design")
 	AddCheckbox("showalways", false, function() if TankHelper.DesignThink then TankHelper:DesignThink() end end)
 	AddCheckbox("combineall", false, TankHelper.UpdateDesign)

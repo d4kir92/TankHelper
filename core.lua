@@ -18,11 +18,15 @@ local WMN = 8
 local WMIds = {}
 local wms = {5, 6, 3, 2, 7, 1, 4, 8}
 local targetRevision = 0
+local function ShouldHideRaidManager()
+	return TankHelper:GetConfig("hideraidmanager", true) and TankHelper:ShouldShowForRole()
+end
+
 function TankHelper:UpdateRaidManager()
 	if InCombatLockdown() then return end
 	local manager = CompactRaidFrameManager
 	if not manager then return end
-	local hide = TankHelper:GetConfig("hideraidmanager", true)
+	local hide = ShouldHideRaidManager()
 	manager.thHiddenFrames = manager.thHiddenFrames or {}
 	for _, region in ipairs({manager:GetRegions()}) do
 		region:SetAlpha(hide and 0 or 1)
@@ -34,7 +38,7 @@ function TankHelper:UpdateRaidManager()
 			if not child.thVisibilityHooked then
 				child.thVisibilityHooked = true
 				child:HookScript("OnShow", function(sel)
-					if TankHelper:GetConfig("hideraidmanager", true) and not InCombatLockdown() then
+					if ShouldHideRaidManager() and not InCombatLockdown() then
 						manager.thHiddenFrames[sel] = true
 						sel:Hide()
 					end
@@ -118,6 +122,84 @@ function TankHelper:CreateInvisibleButton(name, parent)
 		btn.text:SetText(text)
 	end
 	return btn
+end
+
+local function GetPlayerSpecRole()
+	if TankHelper:IsForever() then return nil end
+	local spec = nil
+	if C_SpecializationInfo and C_SpecializationInfo.GetSpecialization then
+		local ok, active = pcall(C_SpecializationInfo.GetSpecialization)
+		if ok then spec = active end
+	end
+
+	if spec == nil and GetSpecialization then spec = GetSpecialization() end
+	if spec == nil or TankHelper:IsSecret(spec) or type(spec) ~= "number" or spec <= 0 then return nil end
+	local role = nil
+	if GetSpecializationRole then
+		role = GetSpecializationRole(spec)
+	elseif C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo then
+		local ok, _, _, _, _, specRole = pcall(C_SpecializationInfo.GetSpecializationInfo, spec)
+		if ok then role = specRole end
+	elseif GetSpecializationInfo then
+		role = select(5, GetSpecializationInfo(spec))
+	end
+
+	if TankHelper:IsSecret(role) then return nil end
+	if role == "TANK" or role == "HEALER" or role == "DAMAGER" then return role end
+	return nil
+end
+
+function TankHelper:IsPlayerTank()
+	if UnitGroupRolesAssigned then
+		local role = UnitGroupRolesAssigned("PLAYER")
+		if not TankHelper:IsSecret(role) then
+			if role == "TANK" then return true end
+			if role == "HEALER" or role == "DAMAGER" then return false end
+		end
+	end
+
+	local specRole = GetPlayerSpecRole()
+	if specRole ~= nil then return specRole == "TANK" end
+	local _, class = UnitClass("PLAYER")
+	if TankHelper:IsSecret(class) or type(class) ~= "string" then return false end
+	if GetShapeshiftFormID then
+		local formID = GetShapeshiftFormID()
+		if not TankHelper:IsSecret(formID) then
+			if class == "WARRIOR" and formID == 18 then return true end
+			if class == "DRUID" and (formID == 5 or formID == 8) then return true end
+		end
+	end
+
+	if class == "DRUID" and GetActiveTalentGroup and GetTalentGroupRole and TankHelper:GetWoWBuild() ~= "CATA" and TankHelper:GetWoWBuild() ~= "TBC" then
+		local group = GetActiveTalentGroup()
+		local talentRole = group and GetTalentGroupRole(group)
+		if not TankHelper:IsSecret(talentRole) then
+			if talentRole == "TANK" then return true end
+			if talentRole == "HEALER" or talentRole == "DAMAGER" then return false end
+		end
+	end
+
+	if TankHelper.GetTalentInfo and TankHelper.GetSpecTable then
+		local specId = TankHelper:GetTalentInfo()
+		local specTable = TankHelper:GetSpecTable()
+		if specId ~= nil and specTable and specTable[class] then return specTable[class][specId] == "TANK" end
+	end
+
+	return false
+end
+
+function TankHelper:ShouldShowForRole()
+	if not TankHelper:GetConfig("showonlyastank", false) then return true end
+	return TankHelper:IsPlayerTank()
+end
+
+function TankHelper:RefreshRoleVisibility()
+	if TankHelper.DesignThink then TankHelper:DesignThink() end
+	TankHelper:UpdateRaidManager()
+	TankHelper:UpdateTankHealerMarkerButton()
+	TankHelper:UpdateTabMarker()
+	TankHelper:UpdateThreatDisplays()
+	TankHelper:SetStatusText()
 end
 
 function TankHelper:ShouldShow()
@@ -252,7 +334,7 @@ function TankHelper:UpdateTankHealerMarkerButton()
 	local tankIcon = TankHelper:GetConfig("marktankicon", 6)
 	local healerIcon = TankHelper:GetConfig("markhealericon", 5)
 	local inInstance, instanceType = IsInInstance()
-	if UnitGroupRolesAssigned == nil or not TankHelper:GetConfig("marktankhealer", true) or not inInstance or instanceType ~= "party" or IsInRaid() or UnitIsDeadOrGhost("PLAYER") then
+	if UnitGroupRolesAssigned == nil or not TankHelper:ShouldShowForRole() or not TankHelper:GetConfig("marktankhealer", true) or not inInstance or instanceType ~= "party" or IsInRaid() or UnitIsDeadOrGhost("PLAYER") then
 		THMarkTankAndHealer.markTank = false
 		THMarkTankAndHealer.markHealer = false
 		if THMarkTankAndHealer.container then THMarkTankAndHealer.container:Hide() end
@@ -853,13 +935,36 @@ function TankHelper:InitFrames()
 	THCockpit:RegisterEvent("PLAYER_UNGHOST")
 	THCockpit:RegisterEvent("ADDON_LOADED")
 	THCockpit:RegisterEvent("UPDATE_BINDINGS")
-	if C_EventUtils and C_EventUtils.IsEventValid and C_EventUtils.IsEventValid("CHALLENGE_MODE_START") then THCockpit:RegisterEvent("CHALLENGE_MODE_START") end
+	local function RegisterOptionalEvent(targetFrame, eventName)
+		if C_EventUtils and C_EventUtils.IsEventValid then
+			if C_EventUtils.IsEventValid(eventName) then targetFrame:RegisterEvent(eventName) end
+		else
+			pcall(targetFrame.RegisterEvent, targetFrame, eventName)
+		end
+	end
+
+	RegisterOptionalEvent(THCockpit, "CHALLENGE_MODE_START")
+	RegisterOptionalEvent(THCockpit, "PLAYER_SPECIALIZATION_CHANGED")
+	RegisterOptionalEvent(THCockpit, "ACTIVE_TALENT_GROUP_CHANGED")
+	RegisterOptionalEvent(THCockpit, "PLAYER_TALENT_UPDATE")
+	RegisterOptionalEvent(THCockpit, "CHARACTER_POINTS_CHANGED")
+	RegisterOptionalEvent(THCockpit, "UPDATE_SHAPESHIFT_FORM")
 	THCockpit:HookScript("OnEvent", function(sel, e, ...)
-		if (e == "PLAYER_ENTERING_WORLD" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" or e == "PLAYER_REGEN_ENABLED") and TankHelper.DesignThink then TankHelper:DesignThink() end
-		if e == "PLAYER_ENTERING_WORLD" or e == "ADDON_LOADED" or e == "GROUP_ROSTER_UPDATE" or e == "PLAYER_REGEN_ENABLED" then TankHelper:UpdateRaidManager() end
+		if (e == "PLAYER_ENTERING_WORLD" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" or e == "PLAYER_ROLES_ASSIGNED" or e == "ROLE_CHANGED_INFORM" or e == "PLAYER_REGEN_ENABLED") and TankHelper.DesignThink then TankHelper:DesignThink() end
+		if e == "PLAYER_ENTERING_WORLD" or e == "ADDON_LOADED" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" or e == "PLAYER_ROLES_ASSIGNED" or e == "ROLE_CHANGED_INFORM" or e == "PLAYER_REGEN_ENABLED" then TankHelper:UpdateRaidManager() end
 		if e == "PLAYER_ENTERING_WORLD" or e == "ADDON_LOADED" then TankHelper:UpdateRaidManagerIcons() end
 		if e == "PLAYER_ENTERING_WORLD" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" or e == "PLAYER_ROLES_ASSIGNED" or e == "ROLE_CHANGED_INFORM" or e == "PLAYER_REGEN_ENABLED" or e == "UPDATE_BINDINGS" then TankHelper:UpdateTabMarker() end
 		if e == "PLAYER_ENTERING_WORLD" then TankHelper:UpdateAutoSelectHighlight() end
+		if (e == "PLAYER_ROLES_ASSIGNED" or e == "ROLE_CHANGED_INFORM" or e == "GROUP_ROSTER_UPDATE" or e == "RAID_ROSTER_UPDATE" or e == "PLAYER_ENTERING_WORLD") and TankHelper:GetConfig("showonlyastank", false) then TankHelper:UpdateThreatDisplays() end
+
+		if e == "PLAYER_SPECIALIZATION_CHANGED" then
+			local unit = ...
+			if unit == nil or unit == "player" then TankHelper:RefreshRoleVisibility() end
+		elseif e == "ACTIVE_TALENT_GROUP_CHANGED" or e == "PLAYER_TALENT_UPDATE" or e == "CHARACTER_POINTS_CHANGED" then
+			TankHelper:RefreshRoleVisibility()
+		elseif e == "UPDATE_SHAPESHIFT_FORM" then
+			if TankHelper:GetConfig("showonlyastank", false) and not InCombatLockdown() then TankHelper:RefreshRoleVisibility() end
+		end
 
 		if e == "PLAYER_TARGET_CHANGED" and TankHelper:GetWoWBuild() ~= "RETAIL" then
 			targetRevision = targetRevision + 1
@@ -913,33 +1018,29 @@ function TankHelper:InitFrames()
 	THStatus.text:SetPoint("CENTER", THStatus, "CENTER", 0, 0)
 	THStatus:Hide()
 	function TankHelper:DesignThink()
+		local canShowRole = TankHelper:ShouldShowForRole()
 		THStatus:SetMovable(not TankHelper:GetConfig("fixposition", false))
 		THStatus:EnableMouse(not TankHelper:GetConfig("fixposition", false))
-		if TankHelper:GetConfig("hidestatus", true) then
+		if TankHelper:GetConfig("hidestatus", true) or not canShowRole then
 			THStatus:Hide()
+		elseif TankHelper:ShouldShow() then
+			THStatus:Show()
 		else
-			if TankHelper:ShouldShow() then
-				THStatus:Show()
-			else
-				THStatus:Hide()
-			end
+			THStatus:Hide()
 		end
 
 		if not InCombatLockdown() then
+			local shouldShowBars = canShowRole and (TankHelper:GetConfig("showalways", false) or TankHelper:ShouldShow())
 			THCockpit:SetMovable(not TankHelper:GetConfig("fixposition", false))
 			THCockpit:EnableMouse(not TankHelper:GetConfig("fixposition", false))
 			if TankHelper:GetConfig("combineall", false) then
-				if TankHelper:GetConfig("showalways", false) then
+				if shouldShowBars then
 					TankHelper:ShowCombinedAll()
 				else
-					if TankHelper:ShouldShow() then
-						TankHelper:ShowCombinedAll()
-					else
-						TankHelper:HideCombinedAll()
-					end
+					TankHelper:HideCombinedAll()
 				end
 			else
-				if TankHelper:GetConfig("showalways", false) then
+				if shouldShowBars then
 					if IsRaidMarkerActive and TankHelper:GetConfig("hideworldmarks", false) == false then
 						THWorldMarkers:Show()
 					else
@@ -958,29 +1059,9 @@ function TankHelper:InitFrames()
 						THExtras:Hide()
 					end
 				else
-					if TankHelper:ShouldShow() then
-						if IsRaidMarkerActive and TankHelper:GetConfig("hideworldmarks", false) == false then
-							THWorldMarkers:Show()
-						else
-							THWorldMarkers:Hide()
-						end
-
-						if TankHelper:GetConfig("hidetargetmarks", false) == false then
-							THTargetMarkers:Show()
-						else
-							THTargetMarkers:Hide()
-						end
-
-						if TankHelper:GetConfig("hidespecialbar", false) == false then
-							THExtras:Show()
-						else
-							THExtras:Hide()
-						end
-					else
-						THWorldMarkers:Hide()
-						THTargetMarkers:Hide()
-						THExtras:Hide()
-					end
+					THWorldMarkers:Hide()
+					THTargetMarkers:Hide()
+					THExtras:Hide()
 				end
 
 				THCockpit:Hide()
@@ -993,6 +1074,7 @@ function TankHelper:InitFrames()
 end
 
 function TankHelper:TargetIconLogic()
+	if not TankHelper:ShouldShowForRole() then return false end
 	if TankHelper:GetConfig("disableautomarkincombat", false) and InCombatLockdown() then return false end
 	if TankHelper:GetWoWBuild() == "RETAIL" then return false end
 	if UnitGroupRolesAssigned and (TankHelper:GetWoWBuildNr() > 19999 or TankHelper:IsForever()) then
@@ -1013,6 +1095,7 @@ function TankHelper:TargetIconLogic()
 end
 
 function TankHelper:CanTabMark()
+	if not TankHelper:ShouldShowForRole() then return false end
 	if TankHelper:GetWoWBuild() ~= "RETAIL" then return false end
 	local icon = TankHelper:GetConfig("autoselect", 8)
 	if icon == -1 then return false end
@@ -1054,7 +1137,7 @@ end
 
 function TankHelper:SetStatusText()
 	if THCockpit == nil or THStatus == nil then return end
-	if not TankHelper:GetConfig("hidestatus", true) then
+	if not TankHelper:GetConfig("hidestatus", true) and TankHelper:ShouldShowForRole() then
 		local text = TankHelper:Trans("LID_ready", TankHelper:GetLang()) .. "!"
 		THStatusColor = {0, 1, 0, 0.5}
 		if InCombatLockdown() then
@@ -1467,7 +1550,7 @@ end
 function TankHelper:UpdateThreatStatus(np, reset)
 	if np.th_threat == nil then return end
 	local unit = np.th_threat.unit
-	if reset or not TankHelper:GetConfig("nameplatethreat", false) or unit == nil or not UnitExists(unit) then
+	if reset or not TankHelper:ShouldShowForRole() or not TankHelper:GetConfig("nameplatethreat", false) or unit == nil or not UnitExists(unit) then
 		ClearThreatDisplay(np)
 		return
 	end
