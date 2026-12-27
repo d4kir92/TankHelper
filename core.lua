@@ -412,10 +412,10 @@ function TankHelper:PullIn(t)
 				DEFAULT_CHAT_FRAME.editBox:SetText("/pull " .. t)
 				ChatEdit_SendText(DEFAULT_CHAT_FRAME.editBox, 0)
 			else
-				if C_PartyInfo and C_PartyInfo.DoCountdown then C_PartyInfo.DoCountdown(t) end
+				if C_PartyInfo and C_PartyInfo.DoCountdown and not InCombatLockdown() then C_PartyInfo.DoCountdown(t) end
 			end
 		else
-			if C_PartyInfo and C_PartyInfo.DoCountdown then C_PartyInfo.DoCountdown(t) end
+			if C_PartyInfo and C_PartyInfo.DoCountdown and not InCombatLockdown() then C_PartyInfo.DoCountdown(t) end
 		end
 
 		if TankHelper:GetWoWBuild() ~= "RETAIL" and ((TankHelper:GetConfig("PULLTIMERMODE", "AUTO") == "AUTO" and (not TankHelper:IsAddOnLoaded("DBM-Core") and not TankHelper:IsAddOnLoaded("BigWigs"))) or TankHelper:GetConfig("PULLTIMERMODE", "AUTO") == "ONLYTH" or TankHelper:GetConfig("PULLTIMERMODE", "AUTO") == "BOTH" or TankHelper:GetConfig("PULLTIMERMODE", "AUTO") == "ONLYTHIRDPARTY" and not TankHelper:IsAddOnLoaded("DBM-Core") and not TankHelper:IsAddOnLoaded("BigWigs")) then
@@ -875,8 +875,10 @@ function TankHelper:InitFrames()
 
 	THExtras["btnReadycheck"] = TankHelper:CreateInvisibleButton("btnReadycheck", THExtras)
 	THExtras["btnReadycheck"]:SetSize(iconbtn, iconbtn)
-
-	THExtras["btnReadycheck"]:SetScript("OnClick", function(sel, btn, down) DoReadyCheck() end)
+	THExtras["btnReadycheck"]:RegisterForClicks("LeftButtonUp", "LeftButtonDown")
+	THExtras["btnReadycheck"]:SetAttribute("type1", "macro")
+	local readyCheckSlash = type(SLASH_READYCHECK1) == "string" and SLASH_READYCHECK1 ~= "" and SLASH_READYCHECK1 or "/readycheck"
+	THExtras["btnReadycheck"]:SetAttribute("macrotext1", readyCheckSlash)
 	if InitiateRolePoll then
 		THExtras["btnRolepoll"] = TankHelper:CreateInvisibleButton("btnRolepoll", THExtras)
 		THExtras["btnRolepoll"]:SetSize(iconbtn, iconbtn)
