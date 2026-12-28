@@ -104,12 +104,15 @@ local function AddSlider(key, default, min, max, step, decimals, func, added)
 	})
 end
 
-local function AddColorPicker(key, default, func)
+local function AddColorPicker(key, default, func, added, hasOpacity, tooltip)
 	if THTAB[key .. "_R"] == nil then TankHelper:SetColor(key, default.R, default.G, default.B, default.A) end
 	local r, g, b, a = TankHelper:GetColor(key, "AddColorPicker")
-	thset:AddColorPicker({
+	return thset:AddColorPicker({
 		["label"] = "LID_" .. key,
+		["tooltip"] = tooltip,
 		["search"] = key,
+		["added"] = added,
+		["hasOpacity"] = hasOpacity,
 		["value"] = {
 			["r"] = r,
 			["g"] = g,
@@ -319,10 +322,34 @@ function TankHelper:InitSettings()
 		return THTAB["nameplatethreat"] == true
 	end
 
-	for _, widget in ipairs({AddCheckbox("nameplatethreaticon", true, TankHelper.UpdateThreatDisplays, "2026-10-08"), AddCheckbox("nameplatethreathealthcolor", false, TankHelper.UpdateThreatDisplays, "2026-10-08"), AddSlider("nameplatethreatx", 0, -200, 200, 1, 0, TankHelper.UpdateThreatPositions, "2026-10-08"), AddSlider("nameplatethreaty", 70, -150, 150, 1, 0, TankHelper.UpdateThreatPositions, "2026-10-08")}) do
+	local function IsOtherTankThreatEnabled()
+		return IsNameplateThreatEnabled() and THTAB["nameplatethreatothertank"] ~= false
+	end
+
+	local nameplateThreatIcon = AddCheckbox("nameplatethreaticon", true, TankHelper.UpdateThreatDisplays, "2026-10-08")
+	local nameplateThreatHealthColor = AddCheckbox("nameplatethreathealthcolor", false, TankHelper.UpdateThreatDisplays, "2026-10-08")
+	local otherTankThreat = AddCheckbox("nameplatethreatothertank", true, function()
+		TankHelper:UpdateThreatDisplays()
+		thset:UpdateDependencies()
+	end, "2026-12-28", "LID_nameplatethreatothertankdesc")
+
+	local otherTankThreatColor = AddColorPicker("nameplatethreatothertankcolor", {
+		["R"] = 0.2,
+		["G"] = 0.6,
+		["B"] = 1,
+		["A"] = 1
+	}, TankHelper.UpdateThreatDisplays, "2026-12-28", false)
+
+	local nameplateThreatX = AddSlider("nameplatethreatx", 0, -200, 200, 1, 0, TankHelper.UpdateThreatPositions, "2026-10-08")
+	local nameplateThreatY = AddSlider("nameplatethreaty", 70, -150, 150, 1, 0, TankHelper.UpdateThreatPositions, "2026-10-08")
+	for _, widget in ipairs({nameplateThreatIcon, nameplateThreatHealthColor, otherTankThreat, nameplateThreatX, nameplateThreatY}) do
 		thset:AddRequirement(widget, nameplateThreat)
 		thset:AddDependency(widget, IsNameplateThreatEnabled)
 	end
+
+	thset:AddRequirement(otherTankThreatColor, nameplateThreat)
+	thset:AddRequirement(otherTankThreatColor, otherTankThreat)
+	thset:AddDependency(otherTankThreatColor, IsOtherTankThreatEnabled, 2)
 
 	AddPage("status", "LID_status", "Interface\\Icons\\Spell_Holy_FlashHeal", "LID_NAV_COMBAT")
 	AddCheckbox("hidestatus", true)

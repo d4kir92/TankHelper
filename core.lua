@@ -1445,7 +1445,17 @@ function TankHelper:InitSetup()
 end
 
 local nps = {}
+local otherTanks = {}
+local otherTanksReady = false
 local frame = CreateFrame("Frame")
+local function RegisterThreatEvent(targetFrame, eventName)
+	if C_EventUtils and C_EventUtils.IsEventValid then
+		if C_EventUtils.IsEventValid(eventName) then targetFrame:RegisterEvent(eventName) end
+	else
+		pcall(targetFrame.RegisterEvent, targetFrame, eventName)
+	end
+end
+
 frame:RegisterEvent("NAME_PLATE_CREATED")
 frame:RegisterEvent("NAME_PLATE_UNIT_ADDED")
 frame:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
@@ -1453,6 +1463,124 @@ frame:RegisterEvent("UNIT_THREAT_LIST_UPDATE")
 frame:RegisterEvent("UNIT_THREAT_SITUATION_UPDATE")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 frame:RegisterEvent("PLAYER_TARGET_CHANGED")
+RegisterThreatEvent(frame, "PLAYER_ENTERING_WORLD")
+RegisterThreatEvent(frame, "GROUP_ROSTER_UPDATE")
+RegisterThreatEvent(frame, "RAID_ROSTER_UPDATE")
+RegisterThreatEvent(frame, "PLAYER_ROLES_ASSIGNED")
+RegisterThreatEvent(frame, "ROLE_CHANGED_INFORM")
+
+local function GetOtherTankThreatColor()
+	if type(THTAB) == "table" and THTAB["nameplatethreatothertankcolor_R"] ~= nil then
+		local r, g, b = TankHelper:GetColor("nameplatethreatothertankcolor", "UpdateThreatStatus")
+		return r, g, b
+	end
+
+	return 0.2, 0.6, 1
+end
+
+local function IsUnitOtherTank(member)
+	if not UnitExists(member) then return false end
+	if type(UnitIsUnit) == "function" then
+		local ok, isSelf = pcall(UnitIsUnit, member, "player")
+		if not ok or TankHelper:IsSecret(isSelf) or isSelf then return false end
+	end
+
+	if type(UnitGroupRolesAssigned) == "function" then
+		local ok, role = pcall(UnitGroupRolesAssigned, member)
+		if ok and not TankHelper:IsSecret(role) and role == "TANK" then return true end
+	end
+
+	if type(GetPartyAssignment) == "function" then
+		local ok, isMainTank = pcall(GetPartyAssignment, "MAINTANK", member)
+		if ok and not TankHelper:IsSecret(isMainTank) and isMainTank == true then return true end
+	end
+
+	return false
+end
+
+local function RefreshOtherTanks()
+	for i = #otherTanks, 1, -1 do
+		otherTanks[i] = nil
+	end
+
+	otherTanksReady = true
+	if IsInRaid and IsInRaid() then
+		local count = GetNumGroupMembers and GetNumGroupMembers() or 40
+		if count > 40 then count = 40 end
+		for i = 1, count do
+			local member = "raid" .. i
+			if IsUnitOtherTank(member) then table.insert(otherTanks, member) end
+		end
+	elseif IsInGroup and IsInGroup() then
+		local count = GetNumGroupMembers and (GetNumGroupMembers() - 1) or 4
+		if count > 4 then count = 4 end
+		for i = 1, count do
+			local member = "party" .. i
+			if IsUnitOtherTank(member) then table.insert(otherTanks, member) end
+		end
+	end
+end
+
+local function IsTankUnitHoldingThreat(tankUnit, unit)
+	if not UnitExists(tankUnit) then return false, false end
+	local sawSecret = false
+	if type(UnitThreatSituation) == "function" then
+		local ok, ts = pcall(UnitThreatSituation, tankUnit, unit)
+		if ok and TankHelper:IsSecret(ts) then
+			sawSecret = true
+		elseif ok and type(ts) == "number" then
+			return ts == 2 or ts == 3, false
+		end
+	end
+
+	if type(UnitDetailedThreatSituation) == "function" then
+		local ok, isTanking, ts = pcall(UnitDetailedThreatSituation, tankUnit, unit)
+		if ok and (TankHelper:IsSecret(isTanking) or TankHelper:IsSecret(ts)) then
+			sawSecret = true
+		elseif ok then
+			if isTanking == true then return true, false end
+			if type(ts) == "number" then return ts == 2 or ts == 3, false end
+		end
+	end
+
+	return false, sawSecret
+end
+
+local function IsOtherTankTargetedInCombat(unit)
+	if type(UnitIsUnit) ~= "function" or type(UnitAffectingCombat) ~= "function" then return false end
+	local okCombat, inCombat = pcall(UnitAffectingCombat, unit)
+	if not okCombat or TankHelper:IsSecret(inCombat) or inCombat ~= true then return false end
+	if type(UnitCanAttack) == "function" then
+		local okAttack, attackable = pcall(UnitCanAttack, "player", unit)
+		if not okAttack or TankHelper:IsSecret(attackable) or attackable ~= true then return false end
+	end
+
+	local targetUnit = unit .. "target"
+	for i = 1, #otherTanks do
+		local tankUnit = otherTanks[i]
+		if UnitExists(tankUnit) then
+			local ok, same = pcall(UnitIsUnit, targetUnit, tankUnit)
+			if ok and not TankHelper:IsSecret(same) and same == true then return true end
+		end
+	end
+
+	return false
+end
+
+local function IsOtherTankTopThreat(unit)
+	if not TankHelper:GetConfig("nameplatethreatothertank", true) then return false end
+	if not otherTanksReady then RefreshOtherTanks() end
+	if #otherTanks == 0 then return false end
+	local sawSecret = false
+	for i = 1, #otherTanks do
+		local holding, secret = IsTankUnitHoldingThreat(otherTanks[i], unit)
+		if holding then return true end
+		if secret then sawSecret = true end
+	end
+
+	if sawSecret then return IsOtherTankTargetedInCombat(unit) end
+	return false
+end
 local threatBars = {}
 local function GetThreatHealthBar(np)
 	local unitFrame = np.UnitFrame
@@ -1574,8 +1702,10 @@ function TankHelper:UpdateThreatStatus(np, reset)
 		end
 	end
 
+	local otherTankHasThreat = false
+	if status ~= 2 and status ~= 3 then otherTankHasThreat = IsOtherTankTopThreat(unit) end
 	local hasPercentage = TankHelper:IsSecret(scaledPercentage) or type(scaledPercentage) == "number"
-	if not hasPercentage and status == nil then
+	if not hasPercentage and status == nil and not otherTankHasThreat then
 		ClearThreatDisplay(np)
 		return
 	end
@@ -1593,6 +1723,11 @@ function TankHelper:UpdateThreatStatus(np, reset)
 		r, g, b = 1, 0.6, 0
 		text = "LOSING"
 		texture = "Interface\\COMMON\\Indicator-Yellow"
+		shield = true
+	elseif otherTankHasThreat then
+		r, g, b = GetOtherTankThreatColor()
+		text = "OT"
+		texture = "Interface\\MINIMAP\\Minimap_shield_normal"
 		shield = true
 	elseif status == 1 then
 		r, g, b = 1, 1, 0
@@ -1621,7 +1756,7 @@ function TankHelper:UpdateThreatStatus(np, reset)
 	np.th_threat.texture:SetShown(showIcon)
 	np.th_threat.texture:SetAlpha(showIcon and 1 or 0)
 
-	if status ~= nil and TankHelper:GetConfig("nameplatethreathealthcolor", false) then
+	if (status ~= nil or otherTankHasThreat) and TankHelper:GetConfig("nameplatethreathealthcolor", false) then
 		SetThreatHealthColor(np, r, g, b)
 	else
 		SetThreatHealthColor(np, nil)
@@ -1658,6 +1793,9 @@ frame:SetScript("OnEvent", function(self, event, ...)
 			np.th_threat.unit = nil
 			nps[unit] = nil
 		end
+	elseif event == "PLAYER_ENTERING_WORLD" or event == "GROUP_ROSTER_UPDATE" or event == "RAID_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" or event == "ROLE_CHANGED_INFORM" then
+		RefreshOtherTanks()
+		TankHelper:UpdateThreatDisplays()
 	else
 		local unit = ...
 		if not TankHelper:IsSecret(unit) and type(unit) == "string" and nps[unit] ~= nil then
