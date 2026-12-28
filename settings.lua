@@ -1,7 +1,8 @@
 local _, TankHelper = ...
 local thset = nil
-local DEFAULT_WIDTH = 520
-local DEFAULT_HEIGHT = 520
+local DEFAULT_WIDTH = 700
+local MIN_WIDTH = 580
+local DEFAULT_HEIGHT = 580
 function TankHelper:UpdateColors(frame)
 	if THTAB["BGColor_R"] == nil then TankHelper:SetColor("BGColor", 0, 0, 0, 0.4) end
 	if THTAB["BRColor_R"] == nil then TankHelper:SetColor("BRColor", 0, 0, 0, 0.2) end
@@ -25,42 +26,8 @@ function TankHelper:UpdateColors(frame)
 	end
 end
 
-TankHelper.LANGUAGES = {{"English", "enUS"}, {"Deutsch", "deDE"}, {"Español (España)", "esES"}, {"Español (México)", "esMX"}, {"Français", "frFR"}, {"Italiano", "itIT"}, {"한국어", "koKR"}, {"Português (Brasil)", "ptBR"}, {"Русский", "ruRU"}, {"简体中文", "zhCN"}, {"繁體中文", "zhTW"}}
-local Translate = TankHelper.Trans
 function TankHelper:GetLang()
-	return THTAB and THTAB["LANGUAGE"] or (TankHelper:GetConfig("showtranslation", true) and GetLocale() or "enUS")
-end
-
-function TankHelper:Trans(key, lang, ...)
-	return Translate(self, key, lang or self:GetLang(), ...)
-end
-
-function TankHelper:GetLanguageName()
-	for _, info in ipairs(self.LANGUAGES) do
-		if info[2] == self:GetLang() then return info[1] end
-	end
-	return self:GetLang()
-end
-
-function TankHelper:RefreshSettingsLanguage()
-	if not thset then return end
-	for _, info in ipairs(thset.translatedElements or {}) do
-		local text = self:Trans(info.key)
-		if info.widget.slider then text = format(text, info.widget.slider:GetValue()) end
-		if info.widget.Label then info.widget.Label:SetText(text) end
-		local element = info.widget.uiElement or info.widget.element
-		if element then self.UI:SetLabel(element, text) end
-		if info.widget.SetValue and info.widget.value then info.widget:SetValue(info.widget.value) end
-	end
-
-	if thset.search and thset.search.Hint then thset.search.Hint:SetText(self:Trans("LID_SEARCH")) end
-	thset.Language:SetText(self:GetLanguageName())
-	self:UpdateTankHealerMarkerButton()
-end
-
-function TankHelper:SetLanguage(lang)
-	THTAB["LANGUAGE"] = lang
-	self:RefreshSettingsLanguage()
+	return self:GetLanguage()
 end
 
 function TankHelper:ToggleSettings()
@@ -93,11 +60,14 @@ local function SetCollapsed(key, collapsed)
 	end
 end
 
-local function AddCategory(key)
+local function AddPage(key, label, navIcon, navSection)
 	thset:AddCategory({
-		["label"] = "LID_" .. key,
+		["label"] = label or ("LID_" .. key),
 		["key"] = key,
-		["search"] = key
+		["search"] = key,
+		["level"] = 1,
+		["navIcon"] = navIcon,
+		["navSection"] = navSection
 	})
 end
 
@@ -153,13 +123,6 @@ local function AddColorPicker(key, default, func)
 	})
 end
 
-local markerIconDropdowns = {}
-local function UpdateMarkerIconDropdowns()
-	for _, dropdown in ipairs(markerIconDropdowns) do
-		dropdown:SetEnabled(THTAB["marktankhealer"] ~= false)
-	end
-end
-
 local function AddMarkerIconDropdown(key, default)
 	local choices = {}
 	for index = 1, 8 do
@@ -169,7 +132,7 @@ local function AddMarkerIconDropdown(key, default)
 		})
 	end
 
-	local dropdown = thset:AddDropdown({
+	return thset:AddDropdown({
 		["label"] = "LID_" .. key,
 		["search"] = key,
 		["value"] = TankHelper:GetConfig(key, default),
@@ -179,18 +142,39 @@ local function AddMarkerIconDropdown(key, default)
 			TankHelper:UpdateTankHealerMarkerButton()
 		end
 	})
-
-	dropdown.uiElement.depth = dropdown.uiElement.depth + 1
-	tinsert(markerIconDropdowns, dropdown)
 end
 
 local function IsTransparentBlack(key)
 	return THTAB[key .. "_R"] == 0 and THTAB[key .. "_G"] == 0 and THTAB[key .. "_B"] == 0 and THTAB[key .. "_A"] == 0
 end
 
+local function ShowWhatsNewSafe()
+	if InCombatLockdown() then
+		TankHelper:After(3, ShowWhatsNewSafe, "WhatsNewCombat")
+		return
+	end
+
+	if TankHelper.WhatsNew then TankHelper.WhatsNew:ShowIfNew() end
+end
+
 function TankHelper:InitSettings()
 	THTAB["MMBTNTAB"] = THTAB["MMBTNTAB"] or {}
 	if THTAB["MMBTN"] == nil then THTAB["MMBTN"] = TankHelper:GetWoWBuild() ~= "RETAIL" end
+	if THTAB["LANGUAGE"] == nil and THTAB["showtranslation"] == false then THTAB["LANGUAGE"] = "enUS" end
+	TankHelper:InitLanguage({
+		["getDB"] = function() return THTAB end,
+		["key"] = "LANGUAGE",
+		["onChange"] = function()
+			if TankHelper.UpdateTankHealerMarkerButton then TankHelper:UpdateTankHealerMarkerButton() end
+		end
+	})
+
+	TankHelper:InitAddonDesign({
+		["getDB"] = function() return THTAB end,
+		["key"] = "DESIGN",
+		["default"] = "modern"
+	})
+
 	TankHelper:CreateMinimapButton({
 		["name"] = "TankHelper",
 		["icon"] = TankHelper:GetAddonIcon(),
@@ -206,7 +190,8 @@ function TankHelper:InitSettings()
 				TankHelper:HideMMBtn("TankHelper")
 			end
 		end,
-		["dbkey"] = "MMBTN"
+		["dbkey"] = "MMBTN",
+		["addoncompEnabled"] = THTAB["ADDONCOMPARTMENT"] ~= false
 	})
 
 	TankHelper:AddSlash("th", TankHelper.ToggleSettings)
@@ -221,87 +206,34 @@ function TankHelper:InitSettings()
 	thset = TankHelper:CreateUIWindow({
 		["name"] = "TankHelperSettings",
 		["pTab"] = {"CENTER"},
-		["width"] = TankHelper:GetConfig("WINDOWWIDTH", DEFAULT_WIDTH),
+		["width"] = math.max(MIN_WIDTH, TankHelper:GetConfig("WINDOWWIDTH", DEFAULT_WIDTH)),
 		["height"] = TankHelper:GetConfig("WINDOWHEIGHT", DEFAULT_HEIGHT),
-		["minWidth"] = 360,
-		["minHeight"] = 240,
+		["minWidth"] = MIN_WIDTH,
+		["minHeight"] = 300,
+		["navigation"] = "pages",
+		["navWidth"] = 192,
+		["design"] = TankHelper:GetDesign(),
 		["onResize"] = function(width, height)
 			THTAB["WINDOWWIDTH"] = width
 			THTAB["WINDOWHEIGHT"] = height
 		end,
 		["getCollapsed"] = function(key) return GetCollapsed(key) end,
 		["setCollapsed"] = function(key, collapsed) SetCollapsed(key, collapsed) end,
-		["title"] = format("|T%s:16:16:0:0|t TankHelper by |cff55d2ffD4KiR |T132115:16:16:0:0|t v%s", TankHelper:GetAddonIcon(), TankHelper:GetVersion())
+		["title"] = format("|T%s:16:16:0:0|t TankHelper v%s", TankHelper:GetAddonIcon(), TankHelper:GetVersion())
 	})
 
-	thset.translatedElements = {}
-	for _, method in ipairs({"AddCategory", "AddCheckbox", "AddSlider", "AddDropdown", "AddColorPicker"}) do
-		local original = thset[method]
-		thset[method] = function(win, tab)
-			local widget = original(win, tab)
-			tinsert(win.translatedElements, {
-				widget = widget,
-				key = tab.label
-			})
+	THTAB["WHATSNEW"] = THTAB["WHATSNEW"] or {}
+	TankHelper.WhatsNew = TankHelper:CreateUIWhatsNew({
+		["name"] = "TankHelperWhatsNew",
+		["title"] = format("|T%s:16:16:0:0|t TankHelper v%s", TankHelper:GetAddonIcon(), TankHelper:GetVersion()),
+		["db"] = THTAB["WHATSNEW"],
+		["since"] = "2026-10-07",
+		["getSettings"] = function() return thset end
+	})
 
-			if widget.slider then widget.slider:HookScript("OnValueChanged", function() TankHelper:RefreshSettingsLanguage() end) end
-			return widget
-		end
-	end
-
-	function thset.LanguageMenu(_, root)
-		root:CreateTitle(TankHelper:Trans("LID_LANGUAGE"))
-		for _, info in ipairs(TankHelper.LANGUAGES) do
-			local lang = info[2]
-			root:CreateRadio(format("%s (%s)", info[1], lang), function() return TankHelper:GetLang() == lang end, function() TankHelper:SetLanguage(lang) end)
-		end
-	end
-
-	if TankHelper:GetWoWBuild() == "RETAIL" and TankHelper:CheckTemplates("WowStyle1DropdownTemplate") then
-		thset.Language = CreateFrame("DropdownButton", "TankHelperSettings_Language", thset.titleBar or thset, "WowStyle1DropdownTemplate")
-		thset.Language:SetScale(0.8)
-		thset.Language:SetSize(162.5, 25)
-		thset.Language:SetPoint("TOPLEFT", thset.titleBar or thset, "TOPLEFT", 10, -1.25)
-		thset.Language:SetSelectionText(function() return TankHelper:GetLanguageName() end)
-		thset.Language:SetTooltip(function(tooltip) tooltip:SetText(TankHelper:Trans("LID_LANGUAGE")) end)
-		thset.Language:SetupMenu(thset.LanguageMenu)
-	else
-		thset.Language = TankHelper:CreateButton("TankHelperSettings_Language", thset.titleBar or thset)
-		thset.Language:SetSize(130, 20)
-		thset.Language:SetPoint("TOPLEFT", thset.titleBar or thset, "TOPLEFT", 7, -2)
-		thset.Language.Arrow = thset.Language:CreateTexture(nil, "OVERLAY")
-		thset.Language.Arrow:SetTexture("Interface\ChatFrame\UI-ChatIcon-ScrollDown-Up")
-		thset.Language.Arrow:SetSize(16, 16)
-		thset.Language.Arrow:SetPoint("RIGHT", thset.Language, "RIGHT", -2, 0)
-		thset.Language:SetScript("OnClick", function(sel)
-			if MenuUtil and MenuUtil.CreateContextMenu then
-				MenuUtil.CreateContextMenu(sel, thset.LanguageMenu)
-			else
-				local current = 1
-				for i, info in ipairs(TankHelper.LANGUAGES) do
-					if info[2] == TankHelper:GetLang() then current = i end
-				end
-
-				TankHelper:SetLanguage(TankHelper.LANGUAGES[current % #TankHelper.LANGUAGES + 1][2])
-			end
-		end)
-	end
-
-	thset.Language:SetText(TankHelper:GetLanguageName())
 	thset:SuspendLayout()
 	thset:AddSearch()
-	AddCategory("general")
-	AddCheckbox("MMBTN", TankHelper:GetWoWBuild() ~= "RETAIL", function()
-		if THTAB["MMBTN"] then
-			TankHelper:ShowMMBtn("TankHelper")
-		else
-			TankHelper:HideMMBtn("TankHelper")
-		end
-	end)
-
-	AddCheckbox("hideraidmanager", true, function() TankHelper:UpdateRaidManager() end, "2026-10-07")
-	AddCheckbox("showonlyastank", false, function() TankHelper:RefreshRoleVisibility() end, "2026-12-13", "LID_showonlyastankdesc")
-	AddCategory("design")
+	AddPage("design", "LID_design", "Interface\\Icons\\INV_Misc_Gear_01", "LID_NAV_APPEARANCE")
 	AddCheckbox("showalways", false, function() if TankHelper.DesignThink then TankHelper:DesignThink() end end)
 	AddCheckbox("combineall", false, TankHelper.UpdateDesign)
 	AddCheckbox("fixposition", false)
@@ -325,28 +257,31 @@ function TankHelper:InitSettings()
 		["A"] = 0.4
 	}, UpdateAllColors)
 
-	if IsRaidMarkerActive then
-		AddCategory("worldmarks")
-		AddCheckbox("hideworldmarks", false, TankHelper.UpdateDesign)
-	end
-
-	AddCategory("targetmarks")
+	AddPage("targetmarks", "LID_targetmarks", "Interface\\Icons\\Ability_Hunter_MarkedForDeath", "LID_NAV_FEATURES")
 	AddCheckbox("hidetargetmarks", false, TankHelper.UpdateDesign)
 	AddCheckbox("onlytank", false, function() TankHelper:UpdateTabMarker() end)
 	AddCheckbox("disableautomarkincombat", false, function() TankHelper:UpdateTabMarker() end, "2026-10-22")
-	AddCheckbox("marktankhealer", true, function()
+	local markTankHealer = AddCheckbox("marktankhealer", true, function()
 		TankHelper:ResetRoleMarkSkip()
 		TankHelper:UpdateTankHealerMarkerButton()
-		UpdateMarkerIconDropdowns()
+		thset:UpdateDependencies()
 	end)
 
-	AddMarkerIconDropdown("marktankicon", 6)
-	AddMarkerIconDropdown("markhealericon", 5)
-	local wrongMarkCheckbox = AddCheckbox("marktankhealerwrong", false, function() TankHelper:UpdateTankHealerMarkerButton() end, "2026-10-10")
-	wrongMarkCheckbox.uiElement.depth = wrongMarkCheckbox.uiElement.depth + 1
-	tinsert(markerIconDropdowns, wrongMarkCheckbox)
-	UpdateMarkerIconDropdowns()
-	AddCategory("specialbar")
+	local function IsMarkTankHealerEnabled()
+		return THTAB["marktankhealer"] ~= false
+	end
+
+	for _, widget in ipairs({AddMarkerIconDropdown("marktankicon", 6), AddMarkerIconDropdown("markhealericon", 5), AddCheckbox("marktankhealerwrong", false, function() TankHelper:UpdateTankHealerMarkerButton() end, "2026-10-10")}) do
+		thset:AddRequirement(widget, markTankHealer)
+		thset:AddDependency(widget, IsMarkTankHealerEnabled)
+	end
+
+	if IsRaidMarkerActive then
+		AddPage("worldmarks", "LID_worldmarks", "Interface\\Icons\\INV_Banner_03", "LID_NAV_FEATURES")
+		AddCheckbox("hideworldmarks", false, TankHelper.UpdateDesign)
+	end
+
+	AddPage("specialbar", "LID_specialbar", "Interface\\Icons\\INV_Misc_PocketWatch_01", "LID_NAV_FEATURES")
 	AddCheckbox("hidespecialbar", false, TankHelper.UpdateDesign)
 	AddSlider("targettingdelay", 0.0, 0.0, 5.0, 0.1, 1, TankHelper.UpdateDesign)
 	thset:AddDropdown({
@@ -374,7 +309,7 @@ function TankHelper:InitSettings()
 		["func"] = function(value) THTAB["PULLTIMERMODE"] = value end
 	})
 
-	AddCategory("nameplate")
+	AddPage("nameplate", "LID_nameplate", "Interface\\Icons\\Ability_Warrior_Defensivestance", "LID_NAV_COMBAT")
 	local nameplateThreat = AddCheckbox("nameplatethreat", false, function()
 		TankHelper:UpdateThreatDisplays()
 		thset:UpdateDependencies()
@@ -389,14 +324,29 @@ function TankHelper:InitSettings()
 		thset:AddDependency(widget, IsNameplateThreatEnabled)
 	end
 
-	thset:UpdateDependencies()
-	AddCategory("status")
+	AddPage("status", "LID_status", "Interface\\Icons\\Spell_Holy_FlashHeal", "LID_NAV_COMBAT")
 	AddCheckbox("hidestatus", true)
 	if UnitGroupRolesAssigned and TankHelper:GetWoWBuildNr() > 19999 then AddCheckbox("statusonlyhealers", true) end
 	AddSlider("healthmax", 0.9, 0.1, 1.0, 0.1, 1)
 	AddSlider("powermax", 0.9, 0.1, 1.0, 0.1, 1)
+	AddPage("GENERAL", "LID_GENERAL", "Interface\\Icons\\Trade_Engineering", "LID_NAV_ADDON")
+	thset:AddAddonGeneralSettings({
+		["getDB"] = function() return THTAB end,
+		["designAdded"] = "2026-12-28",
+		["mmBtnName"] = "TankHelper",
+		["mmBtnKey"] = "MMBTN",
+		["mmBtnDefault"] = TankHelper:GetWoWBuild() ~= "RETAIL",
+		["compKey"] = "ADDONCOMPARTMENT",
+		["compAdded"] = "2026-12-28",
+		["whatsNew"] = TankHelper.WhatsNew,
+		["whatsNewAdded"] = "2026-12-28"
+	})
+
+	AddCheckbox("hideraidmanager", true, function() TankHelper:UpdateRaidManager() end, "2026-10-07")
+	AddCheckbox("showonlyastank", false, function() TankHelper:RefreshRoleVisibility() end, "2026-12-13", "LID_showonlyastankdesc")
+	thset:UpdateDependencies()
 	thset:ResumeLayout()
-	TankHelper:RefreshSettingsLanguage()
+	TankHelper:After(2, ShowWhatsNewSafe, "WhatsNew")
 end
 
 local THloaded = false
